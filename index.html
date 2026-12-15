@@ -262,6 +262,7 @@ function bindCommon(){
   app.querySelectorAll("[data-balance]").forEach(el=>el.addEventListener("click",openBalance));
   app.querySelectorAll("[data-month]").forEach(el=>el.addEventListener("click",()=>{ billsMonth = ymShift(billsMonth, Number(el.dataset.month)); render(); }));
   app.querySelectorAll("[data-editbills]").forEach(el=>el.addEventListener("click",openBillsEditor));
+  app.querySelectorAll("[data-plan]").forEach(el=>el.addEventListener("click",openPlan));
 }
 
 /* ============ Welcome / first run ============ */
@@ -272,7 +273,7 @@ function viewWelcome(){
     <p style="margin-top:0">Three numbers and you're set. Your data stays on this phone.</p>
     <label class="lbl">Daily allowance</label>
     <input class="field" id="w_allow" inputmode="decimal" placeholder="e.g. 25">
-    <div class="hint">From your workbook: Setup → <b>Daily allowance</b>.</div>
+    <div class="hint">A rough guess is fine — after you start, tap <b>Where does this come from?</b> to work it out from your pay and bills.</div>
     <label class="lbl">Start counting from</label>
     <input class="field" id="w_start" type="date" value="${todayStr()}">
     <label class="lbl">A recent payday (optional)</label>
@@ -333,6 +334,7 @@ function viewToday(){
     <div class="label">Left today</div>
     <div class="big ${r.left<0?"neg":"pos"}">${money(r.left)}</div>
     <div class="sub">${money(r.allow)} today ${r.rollIn>=0?"+":"−"} ${money(Math.abs(r.rollIn))} ${r.rollIn>=0?"rolled in":"carried over"}</div>
+    <button class="small" data-plan style="margin-top:12px;background:none;color:var(--muted);text-decoration:underline;padding:4px">${S.settings.plan?"Update my numbers":"Where does this come from?"}</button>
   </div>
   <div class="row">
     <div class="card stat"><div class="label">Spent today</div><div class="val">${money(r.spent)}</div></div>
@@ -403,7 +405,66 @@ function openBillsEditor(){
   rebindDel();
   if(!S.settings.bills.length) document.getElementById("bills").insertAdjacentHTML("beforeend", billRow({name:"",amount:"",day:""},0));
   document.getElementById("b_add").addEventListener("click",()=>{ document.getElementById("bills").insertAdjacentHTML("beforeend", billRow({name:"",amount:"",day:""}, Date.now())); rebindDel(); const ins = document.querySelectorAll("#bills .bill input"); ins[ins.length-3].focus(); });
-  document.getElementById("b_save").addEventListener("click",()=>{ S.settings.bills = readBills(); save(); closeSheet(); render(); toast("Bills saved"); });
+  document.getElementById("b_save").addEventListener("click",()=>{ S.settings.bills = readBills();
+    let msg = "Bills saved";
+    if(S.settings.plan){ const m = planMath(S.settings.plan); if(m.daily>0 && Math.abs(m.daily-currentAllowance())>=0.005){ setAllowance(Math.round(m.daily*100)/100); msg = `Bills saved · allowance now ${money(m.daily)}/day`; } }
+    save(); closeSheet(); render(); toast(msg); });
+}
+
+/* ============ My numbers (works out the daily allowance like the workbook's Setup tab) ============ */
+function setAllowance(a){
+  const t = todayStr();
+  if(Math.abs(a - currentAllowance()) < 0.005) return;
+  S.settings.allowances = S.settings.allowances.filter(x=>x.from!==t);
+  if(t < S.settings.startDate) S.settings.allowances.push({from:S.settings.startDate, amount:a});
+  else S.settings.allowances.push({from:t, amount:a});
+}
+function planMath(pl){
+  const perYear = Number(S.settings.payEvery)===7 ? 52 : 26;
+  const pay = Number(pl.pay)||0, other = Number(pl.other)||0, debt = Number(pl.debt)||0, sav = Number(pl.savings)||0;
+  const income = pay*perYear/12 + other;
+  const bills = S.settings.bills.reduce((a,b)=>a+(Number(b.amount)||0),0);
+  const flex = income - bills - debt - sav;
+  return {perYear, income, bills, debt, sav, flex, daily: flex*12/365};
+}
+function openPlan(){
+  const pl = S.settings.plan || {pay:"",other:"",debt:"",savings:""};
+  const noAmt = S.settings.bills.filter(b=>!(Number(b.amount)>0)).length;
+  const row = (id,label,val,hint)=>`<div class="split" style="margin-bottom:4px"><label>${label}</label><input class="field" id="${id}" inputmode="decimal" placeholder="0" value="${val??""}"></div>${hint?`<div class="hint" style="margin:0 2px 12px">${hint}</div>`:'<div style="height:8px"></div>'}`;
+  openSheet(`<h1 style="margin-top:0">My numbers</h1>
+    <div class="hint" style="margin-top:0">Enter these once. The app works out what you can spend each day.</div>
+    ${row("pl_pay","Take-home per paycheck",pl.pay,`After taxes and deductions — what lands in your bank. Paid every ${Number(S.settings.payEvery)===7?"week":"2 weeks"} (change in Settings).`)}
+    ${row("pl_other","Other monthly income",pl.other,"Second job, side work. Leave blank if none.")}
+    ${row("pl_debt","Monthly to debt",pl.debt,"Card and loan payments that are <b>not</b> already on your Bills list.")}
+    ${row("pl_sav","Monthly to savings",pl.savings,"")}
+    <div class="card" style="background:var(--card2);margin-top:4px" id="pl_out"></div>
+    <button class="primary" id="pl_save" style="width:100%;padding:16px;font-size:17px">Save</button>`);
+  const val = id => document.getElementById(id).value;
+  const cur = ()=>({pay:val("pl_pay"), other:val("pl_other"), debt:val("pl_debt"), savings:val("pl_sav")});
+  const line = (l,v,cls="")=>`<div style="display:flex;justify-content:space-between;margin:4px 0" class="${cls}"><span>${l}</span><span>${v}</span></div>`;
+  const draw = ()=>{
+    const m = planMath(cur());
+    document.getElementById("pl_out").innerHTML =
+      line("Monthly income", money(m.income)) +
+      line(`− Bills (${S.settings.bills.length} on your list)`, money(m.bills)) +
+      line("− Debt", money(m.debt)) + line("− Savings", money(m.sav)) +
+      `<div style="border-top:1px solid var(--line);margin:8px 0"></div>` +
+      line("<b>Flexible money / month</b>", `<b>${money(m.flex)}</b>`, m.flex<0?"over":"") +
+      `<div style="text-align:center;margin-top:10px"><div class="label" style="color:var(--muted);font-size:13px">Daily allowance</div><div style="font-size:36px;font-weight:750" class="${m.daily<=0?"neg":"pos"}">${money(m.daily)}</div></div>` +
+      (noAmt?`<div class="hint" style="margin:8px 0 0">${noAmt} bill${noAmt===1?" has":"s have"} no amount, so ${noAmt===1?"it isn't":"they aren't"} counted. Add amounts on the Bills tab.</div>`:"") +
+      (m.flex<0?`<div class="hint over" style="margin:8px 0 0">Your bills, debt and savings add up to more than your income. Lower the debt or savings amount, or check your pay.</div>`:"");
+    const btn = document.getElementById("pl_save");
+    btn.textContent = m.daily>0 ? `Save — use ${money(m.daily)} a day` : "Save numbers";
+  };
+  ["pl_pay","pl_other","pl_debt","pl_sav"].forEach(id=>document.getElementById(id).addEventListener("input",draw));
+  draw();
+  document.getElementById("pl_save").addEventListener("click",()=>{
+    const c = cur(); const n = x => x===""? "" : Math.round(parseFloat(x)*100)/100;
+    S.settings.plan = {pay:n(c.pay), other:n(c.other), debt:n(c.debt), savings:n(c.savings)};
+    const m = planMath(S.settings.plan);
+    if(m.daily>0){ setAllowance(Math.round(m.daily*100)/100); save(); closeSheet(); render(); toast(`Allowance: ${money(m.daily)} a day`); }
+    else { save(); closeSheet(); render(); toast("Saved — allowance unchanged until it's above $0"); }
+  });
 }
 
 /* ============ Balance ============ */
@@ -440,9 +501,12 @@ function viewSettings(){
   return `
   <h1>Settings</h1>
   <div class="card">
-    <label class="lbl">Daily allowance</label>
-    <input class="field" id="s_allow" inputmode="decimal" value="${currentAllowance()}">
-    <div class="hint">From your workbook: Setup → Daily allowance. A change applies from today on; past days keep the old amount.</div>
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
+      <div><div class="lbl" style="margin:0">Daily allowance</div><div style="font-size:24px;font-weight:700">${money(currentAllowance())}<span style="font-size:14px;color:var(--muted);font-weight:400"> /day</span></div></div>
+      <button class="small primary" data-plan>My numbers</button></div>
+    <details style="margin-bottom:12px"><summary style="color:var(--muted);font-size:14px;margin-bottom:8px">Type an allowance by hand instead</summary>
+      <input class="field" id="s_allow" inputmode="decimal" value="${currentAllowance()}">
+      <div class="hint">A change applies from today on; past days keep the old amount.</div></details>
     <label class="lbl">A recent payday</label>
     <input class="field" id="s_pay" type="date" value="${esc(s.paydayRef)}">
     <label class="lbl">Paid every</label>
@@ -482,11 +546,7 @@ function bindSettings(){
   document.getElementById("s_save").addEventListener("click",()=>{
     const a = parseFloat(document.getElementById("s_allow").value);
     if(!(a>0)){ toast("Enter a daily allowance"); return; }
-    const t = todayStr();
-    if(a !== currentAllowance()){
-      S.settings.allowances = S.settings.allowances.filter(x=>x.from!==t);
-      S.settings.allowances.push({from:t, amount:a});
-    }
+    setAllowance(a);
     S.settings.paydayRef = document.getElementById("s_pay").value || "";
     S.settings.payEvery = Number(document.getElementById("s_every").value)||14;
     save(); toast("Saved");
